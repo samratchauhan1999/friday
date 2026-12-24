@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import pathlib
 import tempfile
+import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
-from backend import charges, indicators, main, markets, storage
+from backend import charges, engine, indicators, main, markets, storage, validator
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -98,6 +100,98 @@ class FridaySmokeTests(unittest.TestCase):
         paths = {route.path for route in main.app.routes}
         for required in ("/", "/api/status", "/api/scan", "/api/rules", "/api/paper-trades", "/api/validate/backtest"):
             self.assertIn(required, paths, f"Missing FastAPI route: {required}")
+
+    def test_notification_dedup_respects_30_min_window(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_db = pathlib.Path(tmpdir) / "test_notif.db"
+            with patch.object(storage, "DB_PATH", tmp_db):
+                storage.init_db()
+                base = {
+                    "market": "IN",
+                    "symbol": "TCS",
+                    "action": "BUY",
+                    "case_id": "ORB_TRAP_DRIVE",
+                    "case_label": "Opening Drive",
+                    "title": "BUY TCS",
+                    "summary": "Test",
+                    "conviction": 72,
+                    "signal": {},
+                }
+                # Insert an alert timestamped 2 hours ago (outside 30-min window)
+                old_ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+                first = storage.add_notification({**base, "created_at": old_ts})
+                # A fresh alert must NOT be suppressed by the 2-hour-old ISO timestamp
+                second = storage.add_notification(base)
+                self.assertNotEqual(first["id"], second["id"])
+                # A duplicate immediately after SHOULD be deduplicated
+                third = storage.add_notification(base)
+                self.assertEqual(second["id"], third["id"])
+
+    def test_cache_set_prunes_expired_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_db = pathlib.Path(tmpdir) / "test_cache.db"
+            with patch.object(storage, "DB_PATH", tmp_db):
+                storage.init_db()
+                now_ts = time.time()
+                storage.cache_set("expired-key", "{}", now_ts - 10)
+                storage.cache_set("fresh-key", '{"ok":true}', now_ts + 300)
+                self.assertIsNone(storage.cache_get("expired-key", 0))
+                self.assertEqual(storage.cache_get("fresh-key", now_ts), '{"ok":true}')
+
+    def test_is_same_local_day_converts_utc_to_market_tz(self) -> None:
+        ist = markets.get_market_cfg("IN")["tz"]
+        # 2026-12-23T20:00:00+00:00 == 2026-12-24 01:30 IST
+        self.assertTrue(main._is_same_local_day("2026-12-23T20:00:00+00:00", "2026-12-24", ist))
+        self.assertFalse(main._is_same_local_day("2026-12-23T20:00:00+00:00", "2026-12-23", ist))
+
+    def test_analyze_deep_dive_respects_swing_toggle(self) -> None:
+        rules = storage.DEFAULT_RULES.copy()
+        rules["enabled_cases"] = {**storage.DEFAULT_RULES["enabled_cases"], "PREMARKET_SWING": False}
+        daily_bars = [
+            {"date": f"2026-11-{i + 1:02d}", "time": "00:00", "minute_of_day": 0, "open": 100 + i, "high": 102 + i, "low": 99 + i, "close": 101 + i, "volume": 100000}
+            for i in range(30)
+        ]
+        with patch.object(engine, "evaluate_swing_daily") as mock_swing:
+            engine.analyze_deep_dive("RELIANCE", "Reliance", [], daily_bars, {}, daily_bars, rules, [], {"regime": "NORMAL"}, market="IN")
+            mock_swing.assert_not_called()
+
+    def test_intraday_backtest_fills_gap_stop_at_open(self) -> None:
+        bars = []
+        base_ts = 1766000000
+        for i in range(45):
+            m = 9 * 60 + 15 + i * 5
+            bars.append({
+                "ts": base_ts + i * 300,
+                "iso": "2026-12-23T09:15:00+05:30",
+                "date": "2026-12-23",
+                "time": f"{m // 60:02d}:{m % 60:02d}",
+                "minute_of_day": m,
+                "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 50000,
+            })
+        # Entry bar (index 26) opens at 100, then gap-down bar (index 27) opens at 90 (below SL 98)
+        bars[26]["open"] = 100.0
+        bars[27]["open"] = 90.0
+        bars[27]["high"] = 91.0
+        bars[27]["low"] = 89.0
+        bars[27]["close"] = 90.0
+
+        class FakeProvider:
+            def get_candles(self, symbol, range_str="20d", interval="5m", cache_ttl=300, market="IN"):
+                return {"bars": bars}
+
+            def get_company_name(self, symbol, market="IN"):
+                return symbol
+
+        fake_sig = {
+            "action": "BUY", "direction": "LONG", "case_id": "ORB_TRAP_DRIVE",
+            "case_label": "ORB", "conviction": 80, "entry": 100.0,
+            "stop_loss": 98.0, "target1": 106.0, "qty": 10, "hold_minutes": 45,
+        }
+        with patch.object(validator, "evaluate_intraday_bar", side_effect=[fake_sig] + [None] * 20):
+            res = validator.run_intraday_backtest(FakeProvider(), ["TEST"], storage.DEFAULT_RULES, range_str="20d", interval="5m", market="IN")
+        self.assertEqual(len(res["trades"]), 1)
+        self.assertEqual(res["trades"][0]["exit_reason_code"], "STOP_LOSS")
+        self.assertEqual(res["trades"][0]["exit_price"], 90.0)
 
 
 if __name__ == "__main__":

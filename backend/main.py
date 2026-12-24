@@ -17,6 +17,7 @@ from .data_provider import (
     YahooMarketProvider,
     clean_symbol,
     get_default_scan_universe,
+    get_leaders,
     get_sector,
     get_session_status,
     sanitize_symbol,
@@ -145,6 +146,18 @@ def _get_indices_snapshot(market: str = "IN") -> Dict[str, Any]:
     }
 
 
+def _is_same_local_day(iso_str: Optional[str], local_day: str, tz: Any) -> bool:
+    if not iso_str:
+        return False
+    try:
+        dt = datetime.fromisoformat(iso_str)
+        if dt.tzinfo is None:
+            return iso_str.startswith(local_day)
+        return dt.astimezone(tz).strftime("%Y-%m-%d") == local_day
+    except Exception:
+        return iso_str.startswith(local_day)
+
+
 def _public_cfg(mkt: str) -> Dict[str, Any]:
     c = get_market_cfg(mkt)
     return {k: v for k, v in c.items() if k != "tz"}
@@ -175,7 +188,7 @@ def api_status(market: str = Query("IN")) -> Dict[str, Any]:
     open_trades = list_paper_trades("OPEN", market=mkt)
     all_trades = list_paper_trades(market=mkt)
     today_str = datetime.now(cfg["tz"]).strftime("%Y-%m-%d")
-    closed_today = [t for t in all_trades if t["status"] == "CLOSED" and (t.get("exit_time_iso") or "").startswith(today_str)]
+    closed_today = [t for t in all_trades if t["status"] == "CLOSED" and _is_same_local_day(t.get("exit_time_iso"), today_str, cfg["tz"])]
     realized_today = sum(t.get("net_pnl", 0.0) for t in closed_today)
     cap = capital_for_market(rules, mkt)
     max_daily_loss = cap * (rules["max_daily_loss_pct"] / 100.0)
@@ -231,32 +244,61 @@ def api_scan(market: str = Query("IN"), limit: int = Query(18, ge=6, le=34)) -> 
     swing_signals: List[Dict[str, Any]] = []
     watchlist_movers: List[Dict[str, Any]] = []
 
-    def _scan_one(sym: str) -> Dict[str, Any]:
+    def _fetch_one(sym: str) -> Dict[str, Any]:
         comp_name = provider.get_company_name(sym, market=mkt)
         b5 = provider.get_candles(sym, range_str="10d", interval="5m", cache_ttl=150, market=mkt)
         b1d = provider.get_candles(sym, range_str="6mo", interval="1d", cache_ttl=600, market=mkt)
-        bars_5m, bars_1d = b5.get("bars", []), b1d.get("bars", [])
-        out: Dict[str, Any] = {"sym": sym, "intraday": None, "swing": None, "mover": None}
+        return {"sym": sym, "comp_name": comp_name, "bars_5m": b5.get("bars", []), "bars_1d": b1d.get("bars", [])}
+
+    fetched: Dict[str, Dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for f in as_completed([pool.submit(_fetch_one, s) for s in scan_list]):
+            try:
+                res = f.result()
+                fetched[res["sym"]] = res
+            except Exception:
+                continue
+
+    leaders_map = get_leaders(mkt)
+    leader_chg: Dict[str, Any] = {}
+    for sec, leaders in leaders_map.items():
+        for lsym in leaders:
+            bs = (fetched.get(lsym) or {}).get("bars_5m") or []
+            if len(bs) >= 7:
+                old_c, cur_c = bs[-7]["close"], bs[-1]["close"]
+                leader_chg[sec] = (lsym, ((cur_c - old_c) / max(old_c, 1.0)) * 100.0)
+                break
+
+    for sym in scan_list:
+        item = fetched.get(sym)
+        if not item:
+            continue
+        comp_name = item["comp_name"]
+        bars_5m, bars_1d = item["bars_5m"], item["bars_1d"]
 
         if bars_5m:
             last_date = bars_5m[-1]["date"]
             day_bars = [b for b in bars_5m if b["date"] == last_date]
             chg = ((day_bars[-1]["close"] - day_bars[0]["open"]) / max(day_bars[0]["open"], 1.0)) * 100.0 if day_bars else 0.0
-            out["mover"] = {
+            watchlist_movers.append({
                 "market": mkt, "currency_symbol": cfg["symbol_prefix"],
                 "symbol": sym, "company_name": comp_name, "sector": get_sector(sym, mkt),
                 "price": round(bars_5m[-1]["close"], 2), "chg_pct": round(chg, 2),
                 "bar_time": bars_5m[-1]["time"], "bar_date": last_date,
-            }
+            })
 
         if horizon_mode in ("BOTH", "INTRADAY") and len(bars_5m) >= 24:
+            l_info = leader_chg.get(get_sector(sym, mkt))
             sig = evaluate_intraday_bar(
                 sym, bars_5m, len(bars_5m) - 1, idx_map, rules,
-                company_name=comp_name, market_regime=regime, include_chart=True,
+                company_name=comp_name,
+                leader_symbol=l_info[0] if l_info else None,
+                leader_change_pct=l_info[1] if l_info else None,
+                market_regime=regime, include_chart=True,
                 market=mkt, ignore_cutoff=True,
             )
             if sig:
-                out["intraday"] = sig
+                intraday_signals.append(sig)
 
         if horizon_mode in ("BOTH", "SWING") and rules.get("enabled_cases", {}).get("PREMARKET_SWING", True) and len(bars_1d) >= 28:
             sw = evaluate_swing_daily(
@@ -264,21 +306,11 @@ def api_scan(market: str = Query("IN"), limit: int = Query(18, ge=6, le=34)) -> 
                 company_name=comp_name, include_chart=True, market=mkt,
             )
             if sw:
-                out["swing"] = sw
-        return out
+                swing_signals.append(sw)
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        for f in as_completed([pool.submit(_scan_one, s) for s in scan_list]):
-            try:
-                res = f.result()
-                if res["mover"]:
-                    watchlist_movers.append(res["mover"])
-                if res["intraday"]:
-                    intraday_signals.append(res["intraday"])
-                if res["swing"]:
-                    swing_signals.append(res["swing"])
-            except Exception:
-                continue
+    # Sort BEFORE attaching news so top-ranked signals always receive catalysts.
+    intraday_signals.sort(key=lambda x: (x["conviction"], x["net_rr"]), reverse=True)
+    swing_signals.sort(key=lambda x: (x["conviction"], x["net_rr"]), reverse=True)
 
     for sig in (intraday_signals[:5] + swing_signals[:5]):
         try:
@@ -291,6 +323,14 @@ def api_scan(market: str = Query("IN"), limit: int = Query(18, ge=6, le=34)) -> 
                     "fresh_count": sum(1 for n in news if n.get("age_hours", 999) <= 24),
                     "top": news,
                 }
+                if score >= 2 and sig["action"] == "BUY":
+                    sig["conviction"] = min(95, sig["conviction"] + 5)
+                elif score <= -2 and sig["action"] == "SHORT":
+                    sig["conviction"] = min(95, sig["conviction"] + 5)
+                elif score <= -2 and sig["action"] == "BUY":
+                    sig["conviction"] = max(0, sig["conviction"] - 12)
+                elif score >= 2 and sig["action"] == "SHORT":
+                    sig["conviction"] = max(0, sig["conviction"] - 12)
         except Exception:
             pass
 
@@ -375,7 +415,7 @@ def api_get_paper_trades(market: str = Query("IN")) -> Dict[str, Any]:
     for t in trades:
         t["currency_symbol"] = cfg["symbol_prefix"]
         if t["status"] == "OPEN":
-            b5 = provider.get_candles(t["symbol"], range_str="2d", interval="5m", cache_ttl=90, market=mkt)
+            b5 = provider.get_candles(t["symbol"], range_str="5d", interval="5m", cache_ttl=90, market=mkt)
             bs = b5.get("bars", [])
             px = bs[-1]["close"] if bs else t["entry_price"]
             vwap_now = None
@@ -441,7 +481,7 @@ def api_close_paper_trade(trade_id: int, req: PaperTradeClose) -> Dict[str, Any]
     mkt = norm_market(trade.get("market", "IN"))
     exit_px = req.exit_price
     if not exit_px:
-        b5 = provider.get_candles(trade["symbol"], range_str="2d", interval="5m", cache_ttl=60, market=mkt)
+        b5 = provider.get_candles(trade["symbol"], range_str="5d", interval="5m", cache_ttl=60, market=mkt)
         bs = b5.get("bars", [])
         exit_px = bs[-1]["close"] if bs else trade["entry_price"]
 
