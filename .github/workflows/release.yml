@@ -34,7 +34,7 @@ jobs:
       archive_name: ${{ steps.meta.outputs.archive_name }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve environment & validate dispatch branch
         id: meta
@@ -63,7 +63,7 @@ jobs:
           echo "Target env: ${EXPECTED} | Artifact: friday-${SHORT_SHA}.tar.gz"
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -122,7 +122,7 @@ jobs:
           exit 1
 
       - name: Upload immutable release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: friday-${{ steps.meta.outputs.short_sha }}
           path: dist/
@@ -137,7 +137,7 @@ jobs:
       name: dev
     steps:
       - name: Download & verify release artifact checksum
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: friday-${{ needs.build-artifact.outputs.short_sha }}
           path: dist
@@ -161,7 +161,7 @@ jobs:
       name: qa
     steps:
       - name: Download & verify release artifact checksum
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: friday-${{ needs.build-artifact.outputs.short_sha }}
           path: dist
@@ -186,7 +186,7 @@ jobs:
       name: prod
     steps:
       - name: Download & verify release artifact checksum
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: friday-${{ needs.build-artifact.outputs.short_sha }}
           path: dist
