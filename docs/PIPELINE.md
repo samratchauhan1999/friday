@@ -1,64 +1,55 @@
-# Friday CI/CD Pipeline (`dev` → `qa` → `prod`)
+# Friday Enterprise CI/CD Pipeline (`dev` → `qa` → `prod`)
 
-This repository uses a three-environment GitHub promotion flow with automated CI checks and a manual approval gate on **all three environments** (`dev`, `qa`, and `prod`) for now. You can relax `dev` and `qa` to auto-promote later.
+This repository uses a split, pure-Python (zero Docker) GitHub Actions pipeline built around **strict branch promotion**, **security scanning**, **immutable checksum-verified release artifacts**, and **isolated environments**.
 
-## Branch Flow
+## Promotion Flow
 
 ```text
-  dev (daily work & bug fixes)  ──PR──▶  qa (testing)  ──PR──▶  main (prod)
-              │                               │                      │
-       manual approval                 manual approval        manual approval
-         CI + dev                        CI + qa              CI + prod gate
+feat/* | fix/* | chore/* ──PR──▶ dev ──PR──▶ qa ──PR──▶ main (prod)
+                                  │           │             │
+                              artifact    artifact    GitHub Release
+                              verified    verified    vYYYY.MM.DD-#
+                              (SHA-256)   (SHA-256)   + tarball/sums
 ```
 
-- **`dev`**: Your **main working branch**. Do all new features, experiments, and bug fixes here (optionally on short `feat/*` branches merged into `dev`).
-- **`qa`**: Verification branch promoted from `dev` when a batch of changes is ready to test.
-- **`main` (`prod`)**: Stable production branch promoted from `qa` once verified.
+- **Enforced by CI (`Branch Promotion Policy`):**
+  - PRs into **`main`** must come from **`qa`** (or `hotfix/*`).
+  - PRs into **`qa`** must come from **`dev`** (or `main` back-sync).
+  - PRs into **`dev`** accept any working branch.
+  - Note: On GitHub Free private repos, server-side rulesets & Environment Required reviewers are disabled by GitHub; this CI policy check enforces the flow automatically on every PR.
 
-## What Runs Automatically
+## Workflows
 
-Every PR and push to `dev`, `qa`, or `main` triggers [pipeline.yml](../.github/workflows/pipeline.yml):
+| Workflow | File | Triggers | Purpose |
+| --- | --- | --- | --- |
+| **CI** | [.github/workflows/ci.yml](../.github/workflows/ci.yml) | PR & push to `dev`, `qa`, `main` | Branch policy, `ruff`, `compileall`, `node --check`, HTML/CSS checks, `python -m pytest --cov=backend`, live `uvicorn /health` smoke test |
+| **Security** | [.github/workflows/security.yml](../.github/workflows/security.yml) | PR, push, weekly Mon 04:00 UTC | Full-history secret scan (`gitleaks`) + Python CVE scan (`pip-audit -r requirements.lock --strict`) |
+| **Release & Promote** | [.github/workflows/release.yml](../.github/workflows/release.yml) | Push to `dev`, `qa`, `main`, manual dispatch | Builds immutable `friday-<sha>.tar.gz` + `SHA256SUMS.txt` + `release.json`, smoke-tests the **unpacked archive** via `/health`, verifies SHA-256 on `dev`/`qa`/`prod`, and publishes a versioned GitHub Release on `main` |
 
-1. **`ci` (Build & Smoke Tests)**
-   - Installs `requirements.txt` on Python `3.12`
-   - Byte-compiles `backend/` and `tests/` (`compileall`)
-   - Validates `static/app.js` with `node --check`
-   - Checks HTML tag balance and CSS brace balance
-   - Runs offline smoke tests in [test_smoke.py](../tests/test_smoke.py) (charges, indicators, market configs, isolated temp SQLite CRUD, routes, hardcoded-path guard)
-   - Uploads a `release.json` metadata artifact
-2. **`promote-dev`** (approval-gated on push to `dev`) — GitHub Environment `dev`
-3. **`promote-qa`** (approval-gated on push to `qa`) — GitHub Environment `qa`
-4. **`promote-prod`** (approval-gated on push to `main`) — GitHub Environment `prod`
+## Governance & Environment Isolation
 
-## One-Time GitHub Setup
+- **`FRIDAY_ENV` & `FRIDAY_DB_PATH`**: Run completely isolated local environments without Docker:
+  - `FRIDAY_ENV=dev FRIDAY_DB_PATH=data/friday-dev.db python3 -m uvicorn backend.main:app --port 8001`
+  - `FRIDAY_ENV=qa FRIDAY_DB_PATH=data/friday-qa.db python3 -m uvicorn backend.main:app --port 8002`
+  - `FRIDAY_ENV=prod FRIDAY_DB_PATH=data/friday-prod.db python3 -m uvicorn backend.main:app --port 8000`
+- **Pinned dependencies**: `requirements.lock` pins verified, CVE-free direct versions (updated weekly by Dependabot PRs targeting **`dev`**).
+- **`.github/CODEOWNERS`**: Repository & pipeline ownership.
+- **Safe concurrency**: Only cancels duplicate PR / `dev` runs — never cancels an in-flight `qa` or `prod` release.
 
-1. **Enable the `workflow` scope on your GitHub token** (required once to push `.github/workflows/pipeline.yml`):
-   - Open https://github.com/settings/tokens → edit your token → check **`workflow`** → **Update token**.
-2. **Create GitHub Environments** (`Settings → Environments`):
-   - `dev` — enable **Required reviewers** and add yourself (`samratchauhan1999`). (Remove later if you want auto-promotion.)
-   - `qa` — enable **Required reviewers** and add yourself (`samratchauhan1999`). (Remove later if you want auto-promotion.)
-   - `prod` — enable **Required reviewers** and add yourself (`samratchauhan1999`). Optionally restrict deployment branches to `main`.
-3. **Protect `main` and `qa`** (optional on GitHub Free private repos, available on public/Pro):
-   - Require PRs and require the **`Build & Smoke Tests`** status check to pass before merging.
-
-## Day-to-Day Promotion Commands
+## Day-to-Day Commands
 
 ```bash
-# 1. Always work & fix bugs directly on dev
+# 1. Work on a branch off dev (or directly on dev)
 git checkout dev && git pull
-# ... edit, test locally ...
+git checkout -b fix/my-change
 python3 -m unittest discover -s tests -v
-node --check static/app.js
-git add . && git commit -m "fix: describe your change"
-git push origin dev
+git add . && git commit -m "fix: describe change"
+git push -u origin fix/my-change
+gh pr create --base dev --head fix/my-change --fill
 
-# 2. When ready to test, promote dev -> qa
-gh pr create --base qa --head dev --title "Promote dev to qa"
+# 2. Promote dev -> qa (enforced!)
+gh pr create --base qa --head dev --title "chore: promote dev to qa"
 
-# 3. After QA looks good, promote qa -> main (prod)
-gh pr create --base main --head qa --title "Release qa to prod"
+# 3. Promote qa -> main (enforced!)
+gh pr create --base main --head qa --title "release: promote qa to prod"
 ```
-
-## Plugging in Hosting Later
-
-Each `promote-*` job already includes a `# TODO` placeholder right after downloading `dist-meta/release.json`, so adding Render, Railway, Fly.io, or Docker/GHCR deploys later only takes one step per environment.
