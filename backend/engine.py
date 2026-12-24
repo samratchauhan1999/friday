@@ -750,7 +750,7 @@ def analyze_deep_dive(
             rules, company_name=company_name, news_items=news_items,
             market_regime=market_regime, include_chart=True, market=mkt, ignore_cutoff=True,
         )
-    if not sig and daily_bars and len(daily_bars) >= 26:
+    if not sig and rules.get("enabled_cases", {}).get("PREMARKET_SWING", True) and daily_bars and len(daily_bars) >= 26:
         sig = evaluate_swing_daily(
             symbol, daily_bars, len(daily_bars) - 1, index_daily,
             rules, company_name=company_name, news_items=news_items, include_chart=True, market=mkt,

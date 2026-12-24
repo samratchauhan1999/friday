@@ -608,8 +608,12 @@
     $("#why-sheet").classList.remove("hidden");
     try {
       const d = await api(`/api/analyze/${encodeURIComponent(sym)}?market=${mkt}`);
+      if (mkt !== state.market) return;
       openWhySheet(d.verdict);
-    } catch (e) { body.innerHTML = `<div class="empty-state"><strong>Analysis failed</strong>${esc(e.message)}</div>`; }
+    } catch (e) {
+      if (mkt !== state.market) return;
+      body.innerHTML = `<div class="empty-state"><strong>Analysis failed</strong>${esc(e.message)}</div>`;
+    }
   }
 
   // ---------- Validate: Backtest & Replay ----------
@@ -629,6 +633,7 @@
         method: "POST",
         body: JSON.stringify({ market: mkt, mode, symbols, range_str, interval: "5m", min_conviction, min_net_rr }),
       });
+      if (mkt !== state.market) return;
       $("#bt-loading").classList.add("hidden");
       $("#bt-results").classList.remove("hidden");
       const s = res.summary;
@@ -672,6 +677,7 @@
     const mkt = state.market;
     try {
       const d = await api(`/api/validate/history?market=${mkt}`);
+      if (mkt !== state.market) return;
       const wrap = $("#bt-history");
       wrap.innerHTML = "";
       if (!d.runs?.length) {
@@ -730,6 +736,7 @@
     $("#btn-load-replay").textContent = "Loading real bars…";
     try {
       const rd = await api("/api/validate/replay", { method: "POST", body: JSON.stringify({ market: mkt, symbols, date_str }) });
+      if (mkt !== state.market) return;
       if (rd.error) throw new Error(rd.error);
       state.replay.data = rd;
       $("#rp-date").innerHTML = (rd.available_dates || []).slice().reverse().map((dt) => `<option value="${dt}" ${dt === rd.date ? "selected" : ""}>${dt}</option>`).join("");
@@ -745,6 +752,7 @@
     const mkt = state.market;
     try {
       const d = await api(`/api/paper-trades?market=${mkt}`);
+      if (mkt !== state.market) return;
       const st = d.stats;
       $("#paper-kpis").innerHTML = `
         <div class="kpi-tile"><div class="kpi-lbl">Net P&L (${mkt})</div><div class="kpi-val ${st.total_net_pnl >= 0 ? "pos" : "neg"}">${fmtMoney(st.total_net_pnl, true, mkt)}</div><div class="kpi-sub">Open: ${fmtMoney(st.open_net_pnl, true, mkt)}</div></div>
