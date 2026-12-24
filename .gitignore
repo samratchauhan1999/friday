@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Local SQLite database & WAL files
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/*.sqlite*
+
+# Environment & secrets
+.env
+.env.*
+
+# macOS / editors
+.DS_Store
+.vscode/
+.idea/
+
+# Logs
+*.log

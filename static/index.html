@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-layout="desktop">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Friday — IN &amp; US AI Market Companion</title>
+  <meta name="description" content="Friday is a desktop &amp; mobile IN (NSE) and US (NYSE/NASDAQ) decision companion combining 8 AM swing briefs, real-time intraday playbook cases, safety gates, paper trading, and zero-look-ahead backtesting." />
+  <meta name="theme-color" content="#0c1017" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23f1f5f9'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-family='monospace' font-weight='700' font-size='38' fill='%230c1017'%3EF%3C/text%3E%3C/svg%3E" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=3" />
+</head>
+<body>
+  <!-- Clickable live toast notification banner -->
+  <div id="toast-banner" class="toast-banner hidden" role="button" tabindex="0" aria-label="Open signal reasoning">
+    <div class="toast-content">
+      <div class="toast-top">
+        <span id="toast-badge" class="verdict-pill buy">BUY</span>
+        <span id="toast-title" class="toast-title"></span>
+        <span class="toast-cta">Tap for why →</span>
+      </div>
+      <div id="toast-summary" class="toast-summary"></div>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Sticky Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-mark" aria-hidden="true">F</div>
+        <div>
+          <h1 class="brand-title">Friday</h1>
+          <div class="clock-line">
+            <span id="ist-clock" class="mono">--:--:-- IST</span>
+            <span class="dot-sep">•</span>
+            <span id="session-phase">Connecting…</span>
+          </div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <div class="market-toggle" role="group" aria-label="Switch market">
+          <button id="mkt-in" class="mkt-btn active" data-market="IN" title="India NSE">IN</button>
+          <button id="mkt-us" class="mkt-btn" data-market="US" title="US NYSE/NASDAQ">US</button>
+        </div>
+        <button id="btn-layout" class="icon-btn layout-btn" title="Switch to Mobile view" aria-label="Toggle laptop/mobile layout">
+          <svg id="layout-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect>
+            <line x1="12" y1="18" x2="12.01" y2="18"></line>
+          </svg>
+        </button>
+        <button id="btn-theme" class="icon-btn" title="Toggle light/dark theme" aria-label="Toggle theme">
+          <svg id="theme-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+        </button>
+        <button id="btn-notifs" class="icon-btn" title="Signal notifications" aria-label="Notifications">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+          </svg>
+          <span id="notif-count" class="notif-badge hidden">0</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Market Tape & Regime Strip -->
+    <div class="tape-strip">
+      <div class="tape-item">
+        <span id="tape-index-label" class="tape-label">NIFTY</span>
+        <span id="tape-nifty" class="mono tape-val">--</span>
+        <span id="tape-nifty-chg" class="mono tape-chg">--</span>
+      </div>
+      <div class="tape-item">
+        <span class="tape-label">VIX</span>
+        <span id="tape-vix" class="mono tape-val">--</span>
+      </div>
+      <div id="regime-chip" class="regime-chip">Checking…</div>
+    </div>
+
+    <!-- Main Scroll Area -->
+    <main class="main-view" id="main-view">
+      <!-- TAB 1: NOW (Decision Feed) -->
+      <section id="tab-now" class="tab-panel active">
+        <div id="daily-lockout-banner" class="alert-bar danger hidden"></div>
+
+        <div class="session-banner" id="session-banner">
+          <div class="session-banner-top">
+            <span class="session-phase-tag" id="banner-phase">IST WINDOW 08:00–15:45</span>
+            <button id="btn-rescan" class="text-btn">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+              Scan Now
+            </button>
+          </div>
+          <p id="banner-detail" class="session-detail">Loading real NSE session snapshot…</p>
+          <div class="data-footnote" id="banner-bar-time">Data source: Yahoo NSE (real historical/delayed) • Groww manual execution</div>
+        </div>
+
+        <div class="segment-row" role="tablist" aria-label="Signal filter">
+          <button class="seg-btn active" data-now-filter="ALL">All Setups</button>
+          <button class="seg-btn" data-now-filter="INTRADAY">1-Hr Intraday</button>
+          <button class="seg-btn" data-now-filter="SWING">8 AM Swing</button>
+        </div>
+
+        <div id="now-loading" class="skeleton-stack">
+          <div class="skeleton-card"></div>
+          <div class="skeleton-card"></div>
+          <div class="skeleton-card short"></div>
+        </div>
+
+        <div id="now-signals" class="card-list"></div>
+
+        <div class="now-bottom-grid">
+          <div class="now-movers-col">
+            <div class="section-head">
+              <h2>Active Movers Snapshot</h2>
+              <span class="muted small">Tap any ticker for full deep-dive</span>
+            </div>
+            <div id="now-movers" class="movers-strip"></div>
+          </div>
+
+          <div class="now-news-col">
+            <div class="section-head">
+              <h2>Live Market Headlines</h2>
+              <span id="news-source-lbl" class="muted small">Google News India</span>
+            </div>
+            <div id="now-news" class="news-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: VALIDATE (Real Backtest + Time-Machine Replay) -->
+      <section id="tab-validate" class="tab-panel">
+        <div class="segment-row">
+          <button class="seg-btn active" id="val-mode-backtest" data-val-view="backtest">Real Backtest</button>
+          <button class="seg-btn" id="val-mode-replay" data-val-view="replay">Session Replay</button>
+        </div>
+
+        <!-- Real Backtest Panel -->
+        <div id="val-backtest-panel">
+          <div class="bt-grid">
+            <div class="bt-left">
+              <div class="panel-card">
+                <div class="panel-title-row">
+                  <h2>Zero-Look-Ahead Validator</h2>
+                  <span id="val-fee-subtitle" class="muted small">Real NSE candles + Groww taxes</span>
+                </div>
+                <div class="form-grid">
+                  <label class="field">
+                    <span>Strategy Horizon</span>
+                    <select id="bt-mode">
+                      <option value="INTRADAY">Intraday (5m • 1-hr)</option>
+                      <option value="SWING">8 AM Swing (1d • 2–6d)</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Lookback Range</span>
+                    <select id="bt-range">
+                      <option value="20d">Last 20 Days</option>
+                      <option value="10d">Last 10 Days</option>
+                      <option value="30d">Last 30 Days</option>
+                    </select>
+                  </label>
+                </div>
+                <label class="field">
+                  <span id="bt-symbols-lbl">Stock Basket (comma-separated NSE symbols)</span>
+                  <input id="bt-symbols" type="text" value="RELIANCE, HDFCBANK, ICICIBANK, TCS, INFY, SBIN" placeholder="e.g. RELIANCE, TCS, TATASTEEL" />
+                </label>
+                <div class="preset-chips" id="bt-presets">
+                  <button class="chip-btn" data-basket="RELIANCE, HDFCBANK, ICICIBANK, TCS, INFY, SBIN">Nifty Core</button>
+                  <button class="chip-btn" data-basket="HDFCBANK, ICICIBANK, SBIN, AXISBANK, KOTAKBANK">Banks</button>
+                  <button class="chip-btn" data-basket="TCS, INFY, HCLTECH, WIPRO, TECHM">IT</button>
+                  <button class="chip-btn" data-basket="TATASTEEL, HINDALCO, JSWSTEEL, ONGC, NTPC">Cyclicals</button>
+                </div>
+                <div class="form-grid">
+                  <label class="field">
+                    <span>Min Conviction (%)</span>
+                    <input id="bt-conv" type="number" min="50" max="90" value="60" />
+                  </label>
+                  <label class="field">
+                    <span>Min Net R:R</span>
+                    <input id="bt-rr" type="number" min="0.8" max="3.0" step="0.1" value="1.1" />
+                  </label>
+                </div>
+                <button id="btn-run-backtest" class="primary-btn full">Run Real Backtest</button>
+              </div>
+            </div>
+
+            <div class="bt-right">
+              <div id="bt-loading" class="skeleton-stack hidden">
+                <div class="skeleton-card"></div>
+                <div class="skeleton-card short"></div>
+              </div>
+
+              <div id="bt-results" class="hidden">
+                <div id="bt-note" class="data-footnote-box"></div>
+                <div class="kpi-grid" id="bt-kpis"></div>
+
+                <div class="panel-card">
+                  <div class="panel-title-row">
+                    <h3>Net Equity Curve (After Charges)</h3>
+                    <span id="bt-charges-badge" class="mono small muted"></span>
+                  </div>
+                  <div id="bt-equity-chart" class="chart-box"></div>
+                </div>
+
+                <div class="panel-card">
+                  <h3>Performance by Playbook Case</h3>
+                  <div id="bt-by-case" class="breakdown-list"></div>
+                </div>
+
+                <div class="section-head">
+                  <h3>Historical Trade Log</h3>
+                  <span class="muted small">Tap any trade to inspect WHY</span>
+                </div>
+                <div id="bt-trades" class="card-list"></div>
+              </div>
+
+              <div class="section-head">
+                <h3>Recent Saved Runs</h3>
+              </div>
+              <div id="bt-history" class="history-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Session Time-Machine Replay Panel -->
+        <div id="val-replay-panel" class="hidden">
+          <div class="rp-grid">
+            <div class="rp-left">
+              <div class="panel-card">
+                <div class="panel-title-row">
+                  <h2 id="rp-title">9:16 → 3:30 IST Time-Machine</h2>
+                  <span class="muted small">Real day bar-by-bar replay</span>
+                </div>
+                <label class="field">
+                  <span>Watchlist (up to 6 NSE symbols)</span>
+                  <input id="rp-symbols" type="text" value="RELIANCE, HDFCBANK, TCS, INFY, SBIN, TATASTEEL" />
+                </label>
+                <div class="form-grid">
+                  <label class="field">
+                    <span>Trading Date</span>
+                    <select id="rp-date"><option value="">Latest real session</option></select>
+                  </label>
+                  <label class="field">
+                    <span>Speed</span>
+                    <select id="rp-speed">
+                      <option value="850">Normal (0.85s / 5m)</option>
+                      <option value="400">Fast (0.4s / 5m)</option>
+                      <option value="1400">Slow (1.4s / 5m)</option>
+                    </select>
+                  </label>
+                </div>
+                <button id="btn-load-replay" class="primary-btn full">Load Real Session</button>
+              </div>
+            </div>
+
+            <div class="rp-right">
+              <div id="rp-stage" class="hidden">
+                <div class="panel-card replay-console">
+                  <div class="replay-head">
+                    <div>
+                      <div class="muted small" id="rp-date-label">--</div>
+                      <div class="mono replay-clock" id="rp-clock">09:15 IST</div>
+                    </div>
+                    <div class="text-right">
+                      <div class="mono" id="rp-nifty">NIFTY --</div>
+                      <div class="small" id="rp-regime">--</div>
+                    </div>
+                  </div>
+                  <input type="range" id="rp-scrubber" min="0" max="0" value="0" class="scrubber" />
+                  <div class="replay-controls">
+                    <button id="btn-rp-play" class="primary-btn">▶ Play</button>
+                    <button id="btn-rp-step" class="ghost-btn">Step +5m</button>
+                    <button id="btn-rp-reset" class="ghost-btn">Reset</button>
+                  </div>
+                  <div id="rp-prices" class="replay-prices"></div>
+                </div>
+
+                <div class="section-head">
+                  <h3>Signals Fired So Far</h3>
+                  <span class="mono small muted" id="rp-event-count">0 alerts</span>
+                </div>
+                <div id="rp-events" class="card-list"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: RADAR (All 2,600+ NSE Stocks) -->
+      <section id="tab-radar" class="tab-panel">
+        <div class="search-box">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="radar-search" type="search" placeholder="Search all 2,600+ NSE stocks (e.g. TRENT, ZOMATO, BEL)…" autocomplete="off" />
+        </div>
+        <div id="radar-meta" class="muted small pad-x">Loading full NSE equity list…</div>
+        <div id="radar-results" class="list-stack"></div>
+      </section>
+
+      <!-- TAB 4: PAPER (Paper Trades & Groww Tracker) -->
+      <section id="tab-paper" class="tab-panel">
+        <div id="paper-exit-alerts" class="card-list"></div>
+        <div class="kpi-grid" id="paper-kpis"></div>
+        <div class="section-head">
+          <h2>Open Positions (Live Guardian)</h2>
+          <button id="btn-refresh-paper" class="text-btn">Refresh</button>
+        </div>
+        <div id="paper-open" class="card-list"></div>
+
+        <div class="section-head">
+          <h2>Closed Scorecard</h2>
+          <span id="paper-fee-lbl" class="muted small">Net of Groww/NSE charges</span>
+        </div>
+        <div id="paper-closed" class="card-list"></div>
+      </section>
+
+      <!-- TAB 5: RULES (Risk Controls, Cases & Broker Slot) -->
+      <section id="tab-rules" class="tab-panel">
+        <div class="rules-grid">
+          <div class="panel-card">
+            <h2>Capital & Risk Controls</h2>
+            <div class="form-grid">
+              <label class="field">
+                <span>IN Capital / Trade (₹)</span>
+                <input id="r-capital" type="number" step="5000" min="5000" />
+              </label>
+              <label class="field">
+                <span>US Capital / Trade ($)</span>
+                <input id="r-capital-us" type="number" step="500" min="500" />
+              </label>
+              <label class="field">
+                <span>Max Loss / Trade (%)</span>
+                <input id="r-maxloss" type="number" step="0.25" min="0.25" max="5" />
+              </label>
+              <label class="field">
+                <span>Max Daily Loss (%)</span>
+                <input id="r-dailyloss" type="number" step="0.5" min="0.5" max="10" />
+              </label>
+              <label class="field">
+                <span>Min Net R:R (after tax)</span>
+                <input id="r-minrr" type="number" step="0.1" min="1.0" max="4.0" />
+              </label>
+              <label class="field">
+                <span>Min Conviction (%)</span>
+                <input id="r-minconv" type="number" step="1" min="50" max="90" />
+              </label>
+              <label class="field">
+                <span>Alert Threshold (%)</span>
+                <input id="r-notifyconv" type="number" step="1" min="50" max="95" />
+              </label>
+            </div>
+            <label class="field">
+              <span>Horizon Mode</span>
+              <select id="r-horizon">
+                <option value="BOTH">Both (8 AM Swing + 1-Hr Intraday)</option>
+                <option value="INTRADAY">Intraday Only (9:16–3:45 IST)</option>
+                <option value="SWING">8 AM Swing Only (2–7 Days)</option>
+              </select>
+            </label>
+            <div class="toggle-row">
+              <span>Allow Long (BUY) calls</span>
+              <input id="r-long" type="checkbox" class="switch" />
+            </div>
+            <div class="toggle-row">
+              <span>Allow Short-Sell (MIS) calls</span>
+              <input id="r-short" type="checkbox" class="switch" />
+            </div>
+            <div class="toggle-row">
+              <span>Browser Push & Toast Alerts</span>
+              <input id="r-push" type="checkbox" class="switch" />
+            </div>
+            <div class="toggle-row">
+              <span>Sound Ping on Urgent Exit / High Conv</span>
+              <input id="r-sound" type="checkbox" class="switch" />
+            </div>
+            <button id="btn-save-rules" class="primary-btn full">Save Rules</button>
+            <button id="btn-enable-browser-notif" class="ghost-btn full mt-8">Enable OS/Browser Notifications</button>
+          </div>
+
+          <div class="rules-right">
+            <div class="panel-card">
+              <h2>Active Playbook Cases</h2>
+              <div id="rules-cases" class="cases-list"></div>
+            </div>
+
+            <div class="panel-card">
+              <h2>Data & Broker Adapter Slot</h2>
+              <p class="muted small">
+                Currently running locally on <strong>Yahoo NSE real historical/delayed OHLCV + NSE EQUITY_L.csv (2,600+ stocks) + Google News India RSS</strong>.
+                Execution stays completely manual in <strong>Groww</strong>.
+              </p>
+              <div class="adapter-box">
+                <div><span class="muted small">Active Feed</span><div class="mono small">YAHOO_NSE_DELAYED</div></div>
+                <div><span class="muted small">Ready Slots</span><div class="small">Angel One • Upstox • Dhan • Fyers • Groww API</div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Tab Navigation -->
+    <nav class="bottom-nav" aria-label="Main navigation">
+      <button class="nav-btn active" data-tab="now">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+        <span>Now</span>
+      </button>
+      <button class="nav-btn" data-tab="validate">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M18 9l-5 5-2-2-4 4"/></svg>
+        <span>Validate</span>
+      </button>
+      <button class="nav-btn" data-tab="radar">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <span>Radar</span>
+      </button>
+      <button class="nav-btn" data-tab="paper">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        <span>Paper</span>
+      </button>
+      <button class="nav-btn" data-tab="rules">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>Rules</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Slide-Up WHY Deep-Dive Sheet -->
+  <div id="sheet-backdrop" class="sheet-backdrop hidden"></div>
+  <aside id="why-sheet" class="sheet hidden" aria-modal="true" role="dialog" aria-label="Signal reasoning">
+    <div class="sheet-handle"></div>
+    <div id="why-sheet-body" class="sheet-body"></div>
+  </aside>
+
+  <!-- Notifications Drawer -->
+  <aside id="notif-sheet" class="sheet hidden" aria-modal="true" role="dialog" aria-label="Notifications">
+    <div class="sheet-handle"></div>
+    <div class="sheet-body">
+      <div class="panel-title-row">
+        <h2>Signal Alerts</h2>
+        <button id="btn-mark-read" class="text-btn">Mark all read</button>
+      </div>
+      <p class="muted small mb-12">Tap any notification to open Friday's exact reasoning.</p>
+      <div id="notif-list" class="card-list"></div>
+    </div>
+  </aside>
+
+  <script src="/static/app.js?v=3"></script>
+</body>
+</html>

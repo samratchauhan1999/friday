@@ -1,0 +1,10 @@
+{
+  "name": "Friday — NSE AI Market Companion",
+  "short_name": "Friday",
+  "description": "Mobile-first NSE decision companion with 8 AM swing briefs, 9:16–3:45 IST intraday cases, safety gate, and zero-look-ahead validation.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0c1017",
+  "theme_color": "#0c1017",
+  "orientation": "portrait"
+}
