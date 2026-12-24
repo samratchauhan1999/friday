@@ -1,0 +1,212 @@
+name: Release & Promote
+
+on:
+  push:
+    branches:
+      - dev
+      - qa
+      - main
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: Target environment (must match selected branch)
+        required: true
+        type: choice
+        options:
+          - dev
+          - qa
+          - prod
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/dev' }}
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build-artifact:
+    name: Build, Scan & Smoke-Test Image
+    runs-on: ubuntu-latest
+    outputs:
+      image_name: ${{ steps.meta.outputs.image_name }}
+      sha_tag: ${{ steps.meta.outputs.sha_tag }}
+      target_env: ${{ steps.meta.outputs.target_env }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Resolve environment & validate dispatch branch
+        id: meta
+        env:
+          INPUT_ENV: ${{ inputs.target_env }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          case "${REF_NAME}" in
+            dev)  EXPECTED="dev" ;;
+            qa)   EXPECTED="qa" ;;
+            main) EXPECTED="prod" ;;
+            *)
+              echo "::error::Releases are only allowed from dev, qa, or main (got '${REF_NAME}')."
+              exit 1
+              ;;
+          esac
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${INPUT_ENV}" != "${EXPECTED}" ]]; then
+            echo "::error::Branch '${REF_NAME}' maps to '${EXPECTED}', not '${INPUT_ENV}'."
+            exit 1
+          fi
+          IMAGE="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          SHORT_SHA="$(echo "${{ github.sha }}" | cut -c1-7)"
+          echo "image_name=${REGISTRY}/${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "sha_tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "target_env=${EXPECTED}" >> "$GITHUB_OUTPUT"
+          echo "Target env: ${EXPECTED} | Image: ${REGISTRY}/${IMAGE}:sha-${SHORT_SHA}"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build immutable Docker image
+        run: |
+          docker build -t "${{ steps.meta.outputs.image_name }}:${{ steps.meta.outputs.sha_tag }}" .
+
+      - name: Container /health smoke test
+        run: |
+          docker run -d --name friday-smoke -p 8000:8000 \
+            -e FRIDAY_ENV="${{ steps.meta.outputs.target_env }}" \
+            -e FRIDAY_DB_PATH=/tmp/friday-smoke.db \
+            "${{ steps.meta.outputs.image_name }}:${{ steps.meta.outputs.sha_tag }}"
+          trap "docker logs friday-smoke; docker rm -f friday-smoke" EXIT
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:8000/health > /dev/null; then
+              curl -sf http://127.0.0.1:8000/health
+              echo ""
+              exit 0
+            fi
+            sleep 0.5
+          done
+          echo "::error::Container failed /health check"
+          exit 1
+
+      - name: Trivy vulnerability scan (HIGH/CRITICAL report)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: "${{ steps.meta.outputs.image_name }}:${{ steps.meta.outputs.sha_tag }}"
+          format: table
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          exit-code: "0"
+
+      - name: Push immutable SHA image to GHCR
+        run: |
+          docker push "${{ steps.meta.outputs.image_name }}:${{ steps.meta.outputs.sha_tag }}"
+
+  promote-dev:
+    name: Promote to DEV
+    needs: build-artifact
+    if: needs.build-artifact.outputs.target_env == 'dev'
+    runs-on: ubuntu-latest
+    environment:
+      name: dev
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag immutable image as :dev
+        run: |
+          docker buildx imagetools create \
+            -t "${{ needs.build-artifact.outputs.image_name }}:dev" \
+            "${{ needs.build-artifact.outputs.image_name }}:${{ needs.build-artifact.outputs.sha_tag }}"
+          {
+            echo "## DEV Promotion Complete"
+            echo "- Image: \`${{ needs.build-artifact.outputs.image_name }}:${{ needs.build-artifact.outputs.sha_tag }}\`"
+            echo "- Promoted tag: \`:dev\`"
+            echo "- Commit: \`${{ github.sha }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  promote-qa:
+    name: Promote to QA
+    needs: build-artifact
+    if: needs.build-artifact.outputs.target_env == 'qa'
+    runs-on: ubuntu-latest
+    environment:
+      name: qa
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag immutable image as :qa
+        run: |
+          docker buildx imagetools create \
+            -t "${{ needs.build-artifact.outputs.image_name }}:qa" \
+            "${{ needs.build-artifact.outputs.image_name }}:${{ needs.build-artifact.outputs.sha_tag }}"
+          {
+            echo "## QA Promotion Complete"
+            echo "- Image: \`${{ needs.build-artifact.outputs.image_name }}:${{ needs.build-artifact.outputs.sha_tag }}\`"
+            echo "- Promoted tag: \`:qa\`"
+            echo "- Commit: \`${{ github.sha }}\`"
+            echo "- Verify: IN/US switch, Scan, Validate, Radar, Paper, Laptop/Mobile UI"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  promote-prod:
+    name: Promote to PROD
+    needs: build-artifact
+    if: needs.build-artifact.outputs.target_env == 'prod'
+    runs-on: ubuntu-latest
+    environment:
+      name: prod
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag immutable image as :prod, :latest & release version
+        id: tag
+        run: |
+          RELEASE_TAG="v$(date -u +%Y.%m.%d)-${{ github.run_number }}"
+          docker buildx imagetools create \
+            -t "${{ needs.build-artifact.outputs.image_name }}:prod" \
+            -t "${{ needs.build-artifact.outputs.image_name }}:latest" \
+            -t "${{ needs.build-artifact.outputs.image_name }}:${RELEASE_TAG}" \
+            "${{ needs.build-artifact.outputs.image_name }}:${{ needs.build-artifact.outputs.sha_tag }}"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.tag.outputs.release_tag }}"
+          gh release create "${TAG}" \
+            --target "${{ github.sha }}" \
+            --title "Friday ${TAG}" \
+            --generate-notes
+          {
+            echo "## PROD Release Complete"
+            echo "- Release: \`${TAG}\`"
+            echo "- Image: \`${{ needs.build-artifact.outputs.image_name }}:${{ needs.build-artifact.outputs.sha_tag }}\`"
+            echo "- Promoted tags: \`:prod\`, \`:latest\`, \`:${TAG}\`"
+            echo "- Commit: \`${{ github.sha }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

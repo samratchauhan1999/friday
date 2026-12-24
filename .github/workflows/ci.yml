@@ -1,0 +1,180 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - dev
+      - qa
+      - main
+  push:
+    branches:
+      - dev
+      - qa
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  branch-policy:
+    name: Branch Promotion Policy
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce dev -> qa -> main flow
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          echo "PR: ${HEAD_REF} -> ${BASE_REF}"
+          case "${BASE_REF}" in
+            main)
+              if [[ "${HEAD_REF}" != "qa" && "${HEAD_REF}" != hotfix/* ]]; then
+                echo "::error::PRs into 'main' must come from 'qa' (or 'hotfix/*'), got '${HEAD_REF}'."
+                exit 1
+              fi
+              ;;
+            qa)
+              if [[ "${HEAD_REF}" != "dev" && "${HEAD_REF}" != "main" ]]; then
+                echo "::error::PRs into 'qa' must come from 'dev' (or 'main' back-sync), got '${HEAD_REF}'."
+                exit 1
+              fi
+              ;;
+            dev)
+              echo "Allowed into 'dev' from '${HEAD_REF}'."
+              ;;
+          esac
+          echo "Branch promotion policy PASSED."
+
+  lint:
+    name: Lint & Static Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install lint tooling
+        run: pip install "ruff>=0.8.0"
+
+      - name: Ruff defect check
+        run: ruff check backend tests
+
+      - name: Python bytecode compile check
+        run: python -m compileall -q backend tests
+
+      - name: JavaScript syntax check
+        run: node --check static/app.js
+
+      - name: HTML & CSS integrity check
+        run: |
+          python - <<'PY'
+          import pathlib, re, sys
+          css = pathlib.Path("static/styles.css").read_text(encoding="utf-8")
+          if css.count("{") != css.count("}"):
+              sys.exit(f"CSS brace mismatch: {{={css.count('{')} }}={css.count('}')}")
+          html = pathlib.Path("static/index.html").read_text(encoding="utf-8")
+          for tag in ("div", "section", "main", "aside", "nav", "header"):
+              o = len(re.findall(rf"<{tag}\b", html))
+              c = len(re.findall(rf"</{tag}>", html))
+              if o != c:
+                  sys.exit(f"HTML <{tag}> mismatch: open={o} close={c}")
+          print("HTML & CSS integrity OK")
+          PY
+
+  test:
+    name: Unit Tests & Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install locked dependencies & test tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Run pytest with coverage
+        run: pytest --cov=backend --cov-report=term-missing --cov-report=xml
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ github.sha }}
+          path: coverage.xml
+          retention-days: 14
+
+  runtime-smoke:
+    name: Runtime Server Smoke Test
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    env:
+      FRIDAY_ENV: ci
+      FRIDAY_DB_PATH: /tmp/friday-ci.db
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install locked runtime dependencies
+        run: pip install -r requirements.lock
+
+      - name: Boot uvicorn and verify /health + core endpoints
+        run: |
+          python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 &
+          SERVER_PID=$!
+          trap "kill ${SERVER_PID} 2>/dev/null || true" EXIT
+
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:8000/health > /dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
+
+          python - <<'PY'
+          import json, sys, urllib.request
+          health = json.loads(urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=5).read())
+          assert health["status"] == "ok", health
+          assert health["env"] == "ci", health
+          for path in ("/", "/api/rules", "/static/styles.css", "/static/app.js", "/manifest.json"):
+              code = urllib.request.urlopen(f"http://127.0.0.1:8000{path}", timeout=5).status
+              assert code == 200, f"{path} returned {code}"
+          print("Runtime smoke checks PASSED:", health)
+          PY
+
+  docker-check:
+    name: Docker Build Validation
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build Docker image (no push)
+        run: docker build -t friday:pr-check .

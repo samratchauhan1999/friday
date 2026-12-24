@@ -4,6 +4,7 @@ Supports both India (IN) and US (US) markets cleanly with separate isolation.
 """
 
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -12,7 +13,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
-DB_PATH = Path(__file__).resolve().parent.parent / "data" / "friday.db"
+_DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "friday.db"
+DB_PATH = Path(os.getenv("FRIDAY_DB_PATH", str(_DEFAULT_DB_PATH)))
 
 DEFAULT_RULES: Dict[str, Any] = {
     "capital_per_trade": 50000.0,       # INR for IN market

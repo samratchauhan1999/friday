@@ -1,0 +1,8 @@
+# Default owner for every path
+* @samratchauhan1999
+
+# Explicit governance paths
+/.github/ @samratchauhan1999
+/Dockerfile @samratchauhan1999
+/docker-compose.yml @samratchauhan1999
+/requirements.lock @samratchauhan1999
