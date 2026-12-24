@@ -99,6 +99,9 @@ def run_intraday_backtest(
     all_trades: List[Dict[str, Any]] = []
     tested_symbols: List[str] = []
     errors: List[str] = []
+    leaders_map = get_leaders(mkt)
+    sym_bars_cache: Dict[str, List[Dict[str, Any]]] = {}
+    sym_idx_map_cache: Dict[str, Dict[str, int]] = {}
 
     for raw_sym in symbols[:10]:
         sym = clean_symbol(raw_sym)
@@ -108,7 +111,13 @@ def run_intraday_backtest(
             errors.append(f"{sym}: insufficient real {interval} bars ({len(bars)})")
             continue
         tested_symbols.append(sym)
+        sym_bars_cache[sym] = bars
+        sym_idx_map_cache[sym] = {f"{b['date']} {b['time']}": idx for idx, b in enumerate(bars)}
+
+    for sym in tested_symbols:
+        bars = sym_bars_cache[sym]
         comp_name = provider.get_company_name(sym, market=mkt)
+        sec_leaders = leaders_map.get(get_sector(sym, mkt), [])
         open_trade: Optional[Dict[str, Any]] = None
         cooldown_until = 0
         last_trade_date_count: Dict[str, int] = {}
@@ -123,12 +132,14 @@ def run_intraday_backtest(
 
                 if direction == "LONG":
                     if cur["low"] <= sl:
-                        exit_price, exit_code, exit_reason = sl, "STOP_LOSS", f"Stop-loss hit at {cur_sym}{sl:.2f}"
+                        fill_sl = cur["open"] if cur["open"] <= sl else sl
+                        exit_price, exit_code, exit_reason = fill_sl, "STOP_LOSS", f"Stop-loss hit at {cur_sym}{fill_sl:.2f}"
                     elif cur["high"] >= t1:
                         exit_price, exit_code, exit_reason = t1, "TARGET_1", f"Target 1 hit at {cur_sym}{t1:.2f}"
                 else:
                     if cur["high"] >= sl:
-                        exit_price, exit_code, exit_reason = sl, "STOP_LOSS", f"Stop-loss hit at {cur_sym}{sl:.2f}"
+                        fill_sl = cur["open"] if cur["open"] >= sl else sl
+                        exit_price, exit_code, exit_reason = fill_sl, "STOP_LOSS", f"Stop-loss hit at {cur_sym}{fill_sl:.2f}"
                     elif cur["low"] <= t1:
                         exit_price, exit_code, exit_reason = t1, "TARGET_1", f"Target 1 hit at {cur_sym}{t1:.2f}"
 
@@ -164,8 +175,20 @@ def run_intraday_backtest(
 
             n_slice = [b for b in idx_bars if b["ts"] <= cur["ts"]][-20:]
             regime = compute_market_regime(n_slice, market=mkt)
+            leader_sym, leader_chg = None, None
+            key = f"{cur['date']} {cur['time']}"
+            for lsym in sec_leaders:
+                if lsym != sym and lsym in sym_bars_cache and key in sym_idx_map_cache[lsym]:
+                    lidx = sym_idx_map_cache[lsym][key]
+                    if lidx >= 6:
+                        old_c = sym_bars_cache[lsym][lidx - 6]["close"]
+                        cur_c = sym_bars_cache[lsym][lidx]["close"]
+                        leader_sym = lsym
+                        leader_chg = ((cur_c - old_c) / max(old_c, 1.0)) * 100.0
+                        break
             sig = evaluate_intraday_bar(
                 sym, bars, i, idx_map, rules, company_name=comp_name,
+                leader_symbol=leader_sym, leader_change_pct=leader_chg,
                 market_regime=regime, include_chart=False, market=mkt,
             )
             if sig and sig["action"] in ("BUY", "SHORT"):
@@ -239,7 +262,8 @@ def run_swing_backtest(
                 sl, t1 = open_trade["stop_loss"], open_trade["target1"]
                 exit_price, exit_code, exit_reason = None, None, None
                 if cur["low"] <= sl:
-                    exit_price, exit_code, exit_reason = sl, "STOP_LOSS", f"Swing SL hit at {cur_sym}{sl:.2f}"
+                    fill_sl = cur["open"] if cur["open"] <= sl else sl
+                    exit_price, exit_code, exit_reason = fill_sl, "STOP_LOSS", f"Swing SL hit at {cur_sym}{fill_sl:.2f}"
                 elif cur["high"] >= t1:
                     exit_price, exit_code, exit_reason = t1, "TARGET_1", f"Swing Target 1 hit at {cur_sym}{t1:.2f}"
                 elif open_trade["bars_held"] >= 6:

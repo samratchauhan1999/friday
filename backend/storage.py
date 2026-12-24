@@ -6,9 +6,11 @@ Supports both India (IN) and US (US) markets cleanly with separate isolation.
 import json
 import sqlite3
 import threading
-from datetime import datetime, timezone
+import time
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 DB_PATH = Path(__file__).resolve().parent.parent / "data" / "friday.db"
 
@@ -50,12 +52,20 @@ DEFAULT_RULES: Dict[str, Any] = {
 _lock = threading.Lock()
 
 
-def _conn() -> sqlite3.Connection:
+@contextmanager
+def _conn() -> Iterator[sqlite3.Connection]:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL;")
-    return con
+    try:
+        yield con
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
 
 
 def _ensure_column(con: sqlite3.Connection, table: str, col: str, ddl: str) -> None:
@@ -202,7 +212,9 @@ def cache_get(key: str, now_ts: float) -> Optional[str]:
 
 
 def cache_set(key: str, payload: str, expires_at: float) -> None:
+    now_ts = time.time()
     with _lock, _conn() as con:
+        con.execute("DELETE FROM kv_cache WHERE expires_at < ?", (now_ts,))
         con.execute(
             "INSERT INTO kv_cache (cache_key, payload, expires_at) VALUES (?, ?, ?) "
             "ON CONFLICT(cache_key) DO UPDATE SET payload=excluded.payload, expires_at=excluded.expires_at",
@@ -304,11 +316,12 @@ def _trade_row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
 
 def add_notification(notif: Dict[str, Any]) -> Dict[str, Any]:
     mkt = "US" if str(notif.get("market", "IN")).upper() == "US" else "IN"
+    cutoff_iso = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
     with _lock, _conn() as con:
         existing = con.execute(
             "SELECT id FROM notifications WHERE market = ? AND symbol = ? AND case_id = ? AND action = ? "
-            "AND created_at > datetime('now', '-30 minutes')",
-            (mkt, notif["symbol"], notif["case_id"], notif["action"]),
+            "AND created_at > ?",
+            (mkt, notif["symbol"], notif["case_id"], notif["action"], cutoff_iso),
         ).fetchone()
         if existing:
             row = con.execute("SELECT * FROM notifications WHERE id = ?", (existing["id"],)).fetchone()
