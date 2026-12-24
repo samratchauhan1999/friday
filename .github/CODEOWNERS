@@ -1,0 +1,7 @@
+# Default owner for every path
+* @samratchauhan1999
+
+# Explicit governance paths
+/.github/ @samratchauhan1999
+/requirements.lock @samratchauhan1999
+/pyproject.toml @samratchauhan1999

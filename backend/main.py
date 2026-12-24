@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
@@ -51,9 +52,11 @@ from .storage import (
 )
 from .validator import build_session_replay, run_intraday_backtest, run_swing_backtest
 
+APP_VERSION = "1.1.0"
+APP_ENV = os.getenv("FRIDAY_ENV", "dev").strip().lower()
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
-app = FastAPI(title="Friday — IN & US AI Market Companion", version="1.1.0")
+app = FastAPI(title="Friday — IN & US AI Market Companion", version=APP_VERSION)
 provider = YahooMarketProvider()
 
 
@@ -161,6 +164,18 @@ def _is_same_local_day(iso_str: Optional[str], local_day: str, tz: Any) -> bool:
 def _public_cfg(mkt: str) -> Dict[str, Any]:
     c = get_market_cfg(mkt)
     return {k: v for k, v in c.items() if k != "tz"}
+
+
+@app.get("/health")
+def health_check() -> Dict[str, Any]:
+    """Lightweight liveness/readiness probe with zero external network calls."""
+    return {
+        "status": "ok",
+        "app": "Friday",
+        "version": APP_VERSION,
+        "env": APP_ENV,
+        "timestamp": now_iso(),
+    }
 
 
 @app.get("/api/markets")

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib
+import os
 import pathlib
 import tempfile
 import time
@@ -98,8 +100,23 @@ class FridaySmokeTests(unittest.TestCase):
 
     def test_fastapi_routes_registered(self) -> None:
         paths = {route.path for route in main.app.routes}
-        for required in ("/", "/api/status", "/api/scan", "/api/rules", "/api/paper-trades", "/api/validate/backtest"):
+        for required in ("/", "/health", "/api/status", "/api/scan", "/api/rules", "/api/paper-trades", "/api/validate/backtest"):
             self.assertIn(required, paths, f"Missing FastAPI route: {required}")
+
+    def test_health_endpoint_payload(self) -> None:
+        res = main.health_check()
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["app"], "Friday")
+        self.assertEqual(res["version"], main.APP_VERSION)
+        self.assertIn("env", res)
+        self.assertIn("timestamp", res)
+
+    def test_storage_db_path_env_override(self) -> None:
+        custom = "/tmp/friday-env-test.db"
+        with patch.dict(os.environ, {"FRIDAY_DB_PATH": custom}):
+            importlib.reload(storage)
+            self.assertEqual(str(storage.DB_PATH), custom)
+        importlib.reload(storage)
 
     def test_notification_dedup_respects_30_min_window(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

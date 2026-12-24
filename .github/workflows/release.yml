@@ -1,0 +1,214 @@
+name: Release & Promote
+
+on:
+  push:
+    branches:
+      - dev
+      - qa
+      - main
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: Target environment (must match selected branch)
+        required: true
+        type: choice
+        options:
+          - dev
+          - qa
+          - prod
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/dev' }}
+
+jobs:
+  build-artifact:
+    name: Build, Verify & Package Artifact
+    runs-on: ubuntu-latest
+    outputs:
+      target_env: ${{ steps.meta.outputs.target_env }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      archive_name: ${{ steps.meta.outputs.archive_name }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Resolve environment & validate dispatch branch
+        id: meta
+        env:
+          INPUT_ENV: ${{ inputs.target_env }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          case "${REF_NAME}" in
+            dev)  EXPECTED="dev" ;;
+            qa)   EXPECTED="qa" ;;
+            main) EXPECTED="prod" ;;
+            *)
+              echo "::error::Releases are only allowed from dev, qa, or main (got '${REF_NAME}')."
+              exit 1
+              ;;
+          esac
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${INPUT_ENV}" != "${EXPECTED}" ]]; then
+            echo "::error::Branch '${REF_NAME}' maps to '${EXPECTED}', not '${INPUT_ENV}'."
+            exit 1
+          fi
+          SHORT_SHA="$(echo "${{ github.sha }}" | cut -c1-7)"
+          echo "target_env=${EXPECTED}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "archive_name=friday-${SHORT_SHA}.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "Target env: ${EXPECTED} | Artifact: friday-${SHORT_SHA}.tar.gz"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Package immutable release archive + SHA-256 checksum
+        env:
+          ARCHIVE: ${{ steps.meta.outputs.archive_name }}
+          TARGET_ENV: ${{ steps.meta.outputs.target_env }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+        run: |
+          mkdir -p dist
+          tar -czf "dist/${ARCHIVE}" \
+            backend \
+            static \
+            data/nse_equity_list.json \
+            requirements.txt \
+            requirements.lock
+          (cd dist && sha256sum "${ARCHIVE}" > SHA256SUMS.txt)
+          cat <<EOF > dist/release.json
+          {
+            "repo": "${{ github.repository }}",
+            "env": "${TARGET_ENV}",
+            "branch": "${{ github.ref_name }}",
+            "sha": "${{ github.sha }}",
+            "short_sha": "${SHORT_SHA}",
+            "artifact": "${ARCHIVE}",
+            "run_number": "${{ github.run_number }}",
+            "actor": "${{ github.actor }}"
+          }
+          EOF
+          cat dist/release.json
+          cat dist/SHA256SUMS.txt
+
+      - name: Smoke-test unpacked archive (/health)
+        env:
+          ARCHIVE: ${{ steps.meta.outputs.archive_name }}
+          TARGET_ENV: ${{ steps.meta.outputs.target_env }}
+        run: |
+          mkdir -p /tmp/friday-artifact-test
+          tar -xzf "dist/${ARCHIVE}" -C /tmp/friday-artifact-test
+          cd /tmp/friday-artifact-test
+          pip install -q -r requirements.lock
+          FRIDAY_ENV="${TARGET_ENV}" FRIDAY_DB_PATH=/tmp/friday-artifact.db \
+            python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 &
+          SERVER_PID=$!
+          trap "kill ${SERVER_PID} 2>/dev/null || true" EXIT
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:8000/health > /dev/null; then
+              curl -sf http://127.0.0.1:8000/health
+              echo ""
+              exit 0
+            fi
+            sleep 0.5
+          done
+          echo "::error::Unpacked artifact failed /health check"
+          exit 1
+
+      - name: Upload immutable release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: friday-${{ steps.meta.outputs.short_sha }}
+          path: dist/
+          retention-days: 30
+
+  promote-dev:
+    name: Promote to DEV
+    needs: build-artifact
+    if: needs.build-artifact.outputs.target_env == 'dev'
+    runs-on: ubuntu-latest
+    environment:
+      name: dev
+    steps:
+      - name: Download & verify release artifact checksum
+        uses: actions/download-artifact@v4
+        with:
+          name: friday-${{ needs.build-artifact.outputs.short_sha }}
+          path: dist
+
+      - name: Verify SHA-256 & record DEV promotion
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          {
+            echo "## DEV Promotion Complete"
+            echo "- Artifact: \`${{ needs.build-artifact.outputs.archive_name }}\`"
+            echo "- Commit: \`${{ github.sha }}\`"
+            echo "- Checksum: verified"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  promote-qa:
+    name: Promote to QA
+    needs: build-artifact
+    if: needs.build-artifact.outputs.target_env == 'qa'
+    runs-on: ubuntu-latest
+    environment:
+      name: qa
+    steps:
+      - name: Download & verify release artifact checksum
+        uses: actions/download-artifact@v4
+        with:
+          name: friday-${{ needs.build-artifact.outputs.short_sha }}
+          path: dist
+
+      - name: Verify SHA-256 & record QA promotion
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          {
+            echo "## QA Promotion Complete"
+            echo "- Artifact: \`${{ needs.build-artifact.outputs.archive_name }}\`"
+            echo "- Commit: \`${{ github.sha }}\`"
+            echo "- Checksum: verified"
+            echo "- Manual check: IN/US switch, Scan, Validate, Radar, Paper, Laptop/Mobile UI"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  promote-prod:
+    name: Promote to PROD
+    needs: build-artifact
+    if: needs.build-artifact.outputs.target_env == 'prod'
+    runs-on: ubuntu-latest
+    environment:
+      name: prod
+    steps:
+      - name: Download & verify release artifact checksum
+        uses: actions/download-artifact@v4
+        with:
+          name: friday-${{ needs.build-artifact.outputs.short_sha }}
+          path: dist
+
+      - name: Verify SHA-256 & publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARCHIVE: ${{ needs.build-artifact.outputs.archive_name }}
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          TAG="v$(date -u +%Y.%m.%d)-${{ github.run_number }}"
+          gh release create "${TAG}" \
+            "dist/${ARCHIVE}" \
+            "dist/SHA256SUMS.txt" \
+            "dist/release.json" \
+            --target "${{ github.sha }}" \
+            --title "Friday ${TAG}" \
+            --generate-notes
+          {
+            echo "## PROD Release Published"
+            echo "- Release: \`${TAG}\`"
+            echo "- Artifact: \`${ARCHIVE}\`"
+            echo "- Commit: \`${{ github.sha }}\`"
+            echo "- Checksum: verified"
+          } >> "$GITHUB_STEP_SUMMARY"
