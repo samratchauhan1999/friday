@@ -5,15 +5,15 @@ This repository uses a three-environment GitHub promotion flow with automated CI
 ## Branch Flow
 
 ```text
-feature/*  ──PR──▶  dev  ──PR──▶  qa  ──PR──▶  main (prod)
-                    │             │             │
-             manual approval manual approval manual approval
-               CI + dev       CI + qa       CI + prod gate
+  dev (daily work & bug fixes)  ──PR──▶  qa (testing)  ──PR──▶  main (prod)
+              │                               │                      │
+       manual approval                 manual approval        manual approval
+         CI + dev                        CI + qa              CI + prod gate
 ```
 
-- **`dev`**: Active integration branch for day-to-day changes.
-- **`qa`**: Verification branch promoted from `dev` before production.
-- **`main` (`prod`)**: Stable production branch.
+- **`dev`**: Your **main working branch**. Do all new features, experiments, and bug fixes here (optionally on short `feat/*` branches merged into `dev`).
+- **`qa`**: Verification branch promoted from `dev` when a batch of changes is ready to test.
+- **`main` (`prod`)**: Stable production branch promoted from `qa` once verified.
 
 ## What Runs Automatically
 
@@ -44,20 +44,18 @@ Every PR and push to `dev`, `qa`, or `main` triggers [pipeline.yml](../.github/w
 ## Day-to-Day Promotion Commands
 
 ```bash
-# 1. Work on a feature branch off dev
+# 1. Always work & fix bugs directly on dev
 git checkout dev && git pull
-git checkout -b feat/my-change
 # ... edit, test locally ...
 python3 -m unittest discover -s tests -v
 node --check static/app.js
-git add . && git commit -m "feat: my change"
-git push -u origin feat/my-change
-gh pr create --base dev --fill
+git add . && git commit -m "fix: describe your change"
+git push origin dev
 
-# 2. Promote dev -> qa after CI passes
+# 2. When ready to test, promote dev -> qa
 gh pr create --base qa --head dev --title "Promote dev to qa"
 
-# 3. Promote qa -> main (prod) after QA verification
+# 3. After QA looks good, promote qa -> main (prod)
 gh pr create --base main --head qa --title "Release qa to prod"
 ```
 
