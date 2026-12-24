@@ -202,6 +202,7 @@ jobs:
             "dist/${ARCHIVE}" \
             "dist/SHA256SUMS.txt" \
             "dist/release.json" \
+            --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
             --title "Friday ${TAG}" \
             --generate-notes
