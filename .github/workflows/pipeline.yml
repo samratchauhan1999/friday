@@ -1,0 +1,176 @@
+name: Friday CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - dev
+      - qa
+      - main
+  pull_request:
+    branches:
+      - dev
+      - qa
+      - main
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: Environment promotion to run manually
+        required: true
+        type: choice
+        options:
+          - dev
+          - qa
+          - prod
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: Build & Smoke Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Check Python syntax
+        run: python -m compileall -q backend tests
+
+      - name: Check frontend JavaScript syntax
+        run: node --check static/app.js
+
+      - name: Sanity-check HTML & CSS integrity
+        run: |
+          python - <<'PY'
+          import pathlib, re, sys
+          css = pathlib.Path("static/styles.css").read_text(encoding="utf-8")
+          if css.count("{") != css.count("}"):
+              sys.exit(f"CSS brace mismatch: {{={css.count('{')} }}={css.count('}')}")
+          html = pathlib.Path("static/index.html").read_text(encoding="utf-8")
+          for tag in ("div", "section", "main", "aside", "nav", "header"):
+              o = len(re.findall(rf"<{tag}\b", html))
+              c = len(re.findall(rf"</{tag}>", html))
+              if o != c:
+                  sys.exit(f"HTML <{tag}> mismatch: open={o} close={c}")
+          print("HTML & CSS integrity OK")
+          PY
+
+      - name: Run offline smoke tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Build release metadata artifact
+        run: |
+          mkdir -p dist-meta
+          cat <<EOF > dist-meta/release.json
+          {
+            "repo": "${{ github.repository }}",
+            "branch": "${{ github.ref_name }}",
+            "sha": "${{ github.sha }}",
+            "run_number": "${{ github.run_number }}",
+            "actor": "${{ github.actor }}"
+          }
+          EOF
+
+      - name: Upload release metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: friday-release-${{ github.sha }}
+          path: dist-meta/release.json
+          retention-days: 14
+
+  promote-dev:
+    name: Promote to DEV
+    needs: ci
+    if: >
+      (github.event_name == 'push' && github.ref == 'refs/heads/dev') ||
+      (github.event_name == 'workflow_dispatch' && inputs.target_env == 'dev')
+    runs-on: ubuntu-latest
+    environment:
+      name: dev
+    steps:
+      - name: Download release metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: friday-release-${{ github.sha }}
+          path: dist-meta
+
+      - name: Record DEV promotion
+        run: |
+          echo "## DEV Promotion Passed" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Branch: \`${{ github.ref_name }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Commit: \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Deploy hook: _not configured yet (CI + promotion only)_" >> "$GITHUB_STEP_SUMMARY"
+          cat dist-meta/release.json
+      # TODO: Add DEV deploy step later (Render / Railway / Fly.io / Docker)
+
+  promote-qa:
+    name: Promote to QA
+    needs: ci
+    if: >
+      (github.event_name == 'push' && github.ref == 'refs/heads/qa') ||
+      (github.event_name == 'workflow_dispatch' && inputs.target_env == 'qa')
+    runs-on: ubuntu-latest
+    environment:
+      name: qa
+    steps:
+      - name: Download release metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: friday-release-${{ github.sha }}
+          path: dist-meta
+
+      - name: Record QA promotion
+        run: |
+          echo "## QA Promotion Passed" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Branch: \`${{ github.ref_name }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Commit: \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Manual check: verify IN/US switch, Scan, Validate, Radar, Paper, and Laptop/Mobile UI" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Deploy hook: _not configured yet (CI + promotion only)_" >> "$GITHUB_STEP_SUMMARY"
+          cat dist-meta/release.json
+      # TODO: Add QA/staging deploy step later (Render / Railway / Fly.io / Docker)
+
+  promote-prod:
+    name: Promote to PROD (Approval Required)
+    needs: ci
+    if: >
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && inputs.target_env == 'prod')
+    runs-on: ubuntu-latest
+    environment:
+      name: prod
+    steps:
+      - name: Download release metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: friday-release-${{ github.sha }}
+          path: dist-meta
+
+      - name: Record PROD promotion
+        run: |
+          echo "## PROD Release Approved" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Branch: \`${{ github.ref_name }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Commit: \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Release run: #${{ github.run_number }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Deploy hook: _not configured yet (CI + promotion only)_" >> "$GITHUB_STEP_SUMMARY"
+          cat dist-meta/release.json
+      # TODO: Add PROD deploy step later (Render / Railway / Fly.io / Docker)
