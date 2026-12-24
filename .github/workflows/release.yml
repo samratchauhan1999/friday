@@ -19,23 +19,19 @@ on:
 
 permissions:
   contents: write
-  packages: write
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: ${{ github.ref == 'refs/heads/dev' }}
 
-env:
-  REGISTRY: ghcr.io
-
 jobs:
   build-artifact:
-    name: Build, Scan & Smoke-Test Image
+    name: Build, Verify & Package Artifact
     runs-on: ubuntu-latest
     outputs:
-      image_name: ${{ steps.meta.outputs.image_name }}
-      sha_tag: ${{ steps.meta.outputs.sha_tag }}
       target_env: ${{ steps.meta.outputs.target_env }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      archive_name: ${{ steps.meta.outputs.archive_name }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -60,31 +56,60 @@ jobs:
             echo "::error::Branch '${REF_NAME}' maps to '${EXPECTED}', not '${INPUT_ENV}'."
             exit 1
           fi
-          IMAGE="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
           SHORT_SHA="$(echo "${{ github.sha }}" | cut -c1-7)"
-          echo "image_name=${REGISTRY}/${IMAGE}" >> "$GITHUB_OUTPUT"
-          echo "sha_tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "target_env=${EXPECTED}" >> "$GITHUB_OUTPUT"
-          echo "Target env: ${EXPECTED} | Image: ${REGISTRY}/${IMAGE}:sha-${SHORT_SHA}"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "archive_name=friday-${SHORT_SHA}.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "Target env: ${EXPECTED} | Artifact: friday-${SHORT_SHA}.tar.gz"
 
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
         with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          python-version: "3.12"
+          cache: pip
 
-      - name: Build immutable Docker image
+      - name: Package immutable release archive + SHA-256 checksum
+        env:
+          ARCHIVE: ${{ steps.meta.outputs.archive_name }}
+          TARGET_ENV: ${{ steps.meta.outputs.target_env }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
         run: |
-          docker build -t "${{ steps.meta.outputs.image_name }}:${{ steps.meta.outputs.sha_tag }}" .
+          mkdir -p dist
+          tar -czf "dist/${ARCHIVE}" \
+            backend \
+            static \
+            data/nse_equity_list.json \
+            requirements.txt \
+            requirements.lock
+          (cd dist && sha256sum "${ARCHIVE}" > SHA256SUMS.txt)
+          cat <<EOF > dist/release.json
+          {
+            "repo": "${{ github.repository }}",
+            "env": "${TARGET_ENV}",
+            "branch": "${{ github.ref_name }}",
+            "sha": "${{ github.sha }}",
+            "short_sha": "${SHORT_SHA}",
+            "artifact": "${ARCHIVE}",
+            "run_number": "${{ github.run_number }}",
+            "actor": "${{ github.actor }}"
+          }
+          EOF
+          cat dist/release.json
+          cat dist/SHA256SUMS.txt
 
-      - name: Container /health smoke test
+      - name: Smoke-test unpacked archive (/health)
+        env:
+          ARCHIVE: ${{ steps.meta.outputs.archive_name }}
+          TARGET_ENV: ${{ steps.meta.outputs.target_env }}
         run: |
-          docker run -d --name friday-smoke -p 8000:8000 \
-            -e FRIDAY_ENV="${{ steps.meta.outputs.target_env }}" \
-            -e FRIDAY_DB_PATH=/tmp/friday-smoke.db \
-            "${{ steps.meta.outputs.image_name }}:${{ steps.meta.outputs.sha_tag }}"
-          trap "docker logs friday-smoke; docker rm -f friday-smoke" EXIT
+          mkdir -p /tmp/friday-artifact-test
+          tar -xzf "dist/${ARCHIVE}" -C /tmp/friday-artifact-test
+          cd /tmp/friday-artifact-test
+          pip install -q -r requirements.lock
+          FRIDAY_ENV="${TARGET_ENV}" FRIDAY_DB_PATH=/tmp/friday-artifact.db \
+            python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 &
+          SERVER_PID=$!
+          trap "kill ${SERVER_PID} 2>/dev/null || true" EXIT
           for i in $(seq 1 20); do
             if curl -sf http://127.0.0.1:8000/health > /dev/null; then
               curl -sf http://127.0.0.1:8000/health
@@ -93,22 +118,15 @@ jobs:
             fi
             sleep 0.5
           done
-          echo "::error::Container failed /health check"
+          echo "::error::Unpacked artifact failed /health check"
           exit 1
 
-      - name: Trivy vulnerability scan (HIGH/CRITICAL report)
-        uses: aquasecurity/trivy-action@0.28.0
+      - name: Upload immutable release artifact
+        uses: actions/upload-artifact@v4
         with:
-          image-ref: "${{ steps.meta.outputs.image_name }}:${{ steps.meta.outputs.sha_tag }}"
-          format: table
-          ignore-unfixed: true
-          vuln-type: os,library
-          severity: HIGH,CRITICAL
-          exit-code: "0"
-
-      - name: Push immutable SHA image to GHCR
-        run: |
-          docker push "${{ steps.meta.outputs.image_name }}:${{ steps.meta.outputs.sha_tag }}"
+          name: friday-${{ steps.meta.outputs.short_sha }}
+          path: dist/
+          retention-days: 30
 
   promote-dev:
     name: Promote to DEV
@@ -118,23 +136,20 @@ jobs:
     environment:
       name: dev
     steps:
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
+      - name: Download & verify release artifact checksum
+        uses: actions/download-artifact@v4
         with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          name: friday-${{ needs.build-artifact.outputs.short_sha }}
+          path: dist
 
-      - name: Tag immutable image as :dev
+      - name: Verify SHA-256 & record DEV promotion
         run: |
-          docker buildx imagetools create \
-            -t "${{ needs.build-artifact.outputs.image_name }}:dev" \
-            "${{ needs.build-artifact.outputs.image_name }}:${{ needs.build-artifact.outputs.sha_tag }}"
+          (cd dist && sha256sum -c SHA256SUMS.txt)
           {
             echo "## DEV Promotion Complete"
-            echo "- Image: \`${{ needs.build-artifact.outputs.image_name }}:${{ needs.build-artifact.outputs.sha_tag }}\`"
-            echo "- Promoted tag: \`:dev\`"
+            echo "- Artifact: \`${{ needs.build-artifact.outputs.archive_name }}\`"
             echo "- Commit: \`${{ github.sha }}\`"
+            echo "- Checksum: verified"
           } >> "$GITHUB_STEP_SUMMARY"
 
   promote-qa:
@@ -145,24 +160,21 @@ jobs:
     environment:
       name: qa
     steps:
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
+      - name: Download & verify release artifact checksum
+        uses: actions/download-artifact@v4
         with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          name: friday-${{ needs.build-artifact.outputs.short_sha }}
+          path: dist
 
-      - name: Tag immutable image as :qa
+      - name: Verify SHA-256 & record QA promotion
         run: |
-          docker buildx imagetools create \
-            -t "${{ needs.build-artifact.outputs.image_name }}:qa" \
-            "${{ needs.build-artifact.outputs.image_name }}:${{ needs.build-artifact.outputs.sha_tag }}"
+          (cd dist && sha256sum -c SHA256SUMS.txt)
           {
             echo "## QA Promotion Complete"
-            echo "- Image: \`${{ needs.build-artifact.outputs.image_name }}:${{ needs.build-artifact.outputs.sha_tag }}\`"
-            echo "- Promoted tag: \`:qa\`"
+            echo "- Artifact: \`${{ needs.build-artifact.outputs.archive_name }}\`"
             echo "- Commit: \`${{ github.sha }}\`"
-            echo "- Verify: IN/US switch, Scan, Validate, Radar, Paper, Laptop/Mobile UI"
+            echo "- Checksum: verified"
+            echo "- Manual check: IN/US switch, Scan, Validate, Radar, Paper, Laptop/Mobile UI"
           } >> "$GITHUB_STEP_SUMMARY"
 
   promote-prod:
@@ -173,40 +185,30 @@ jobs:
     environment:
       name: prod
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
+      - name: Download & verify release artifact checksum
+        uses: actions/download-artifact@v4
         with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          name: friday-${{ needs.build-artifact.outputs.short_sha }}
+          path: dist
 
-      - name: Tag immutable image as :prod, :latest & release version
-        id: tag
-        run: |
-          RELEASE_TAG="v$(date -u +%Y.%m.%d)-${{ github.run_number }}"
-          docker buildx imagetools create \
-            -t "${{ needs.build-artifact.outputs.image_name }}:prod" \
-            -t "${{ needs.build-artifact.outputs.image_name }}:latest" \
-            -t "${{ needs.build-artifact.outputs.image_name }}:${RELEASE_TAG}" \
-            "${{ needs.build-artifact.outputs.image_name }}:${{ needs.build-artifact.outputs.sha_tag }}"
-          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
-
-      - name: Create GitHub Release
+      - name: Verify SHA-256 & publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARCHIVE: ${{ needs.build-artifact.outputs.archive_name }}
         run: |
-          TAG="${{ steps.tag.outputs.release_tag }}"
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          TAG="v$(date -u +%Y.%m.%d)-${{ github.run_number }}"
           gh release create "${TAG}" \
+            "dist/${ARCHIVE}" \
+            "dist/SHA256SUMS.txt" \
+            "dist/release.json" \
             --target "${{ github.sha }}" \
             --title "Friday ${TAG}" \
             --generate-notes
           {
-            echo "## PROD Release Complete"
+            echo "## PROD Release Published"
             echo "- Release: \`${TAG}\`"
-            echo "- Image: \`${{ needs.build-artifact.outputs.image_name }}:${{ needs.build-artifact.outputs.sha_tag }}\`"
-            echo "- Promoted tags: \`:prod\`, \`:latest\`, \`:${TAG}\`"
+            echo "- Artifact: \`${ARCHIVE}\`"
             echo "- Commit: \`${{ github.sha }}\`"
+            echo "- Checksum: verified"
           } >> "$GITHUB_STEP_SUMMARY"

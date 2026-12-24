@@ -3,6 +3,5 @@
 
 # Explicit governance paths
 /.github/ @samratchauhan1999
-/Dockerfile @samratchauhan1999
-/docker-compose.yml @samratchauhan1999
 /requirements.lock @samratchauhan1999
+/pyproject.toml @samratchauhan1999

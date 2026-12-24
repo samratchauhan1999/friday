@@ -167,14 +167,3 @@ jobs:
               assert code == 200, f"{path} returned {code}"
           print("Runtime smoke checks PASSED:", health)
           PY
-
-  docker-check:
-    name: Docker Build Validation
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Build Docker image (no push)
-        run: docker build -t friday:pr-check .

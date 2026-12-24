@@ -1,15 +1,15 @@
 # Friday Enterprise CI/CD Pipeline (`dev` → `qa` → `prod`)
 
-This repository uses a split, container-first GitHub Actions pipeline built around **strict branch promotion**, **security scanning**, **immutable Docker artifacts in GHCR**, and **isolated environments**.
+This repository uses a split, pure-Python (zero Docker) GitHub Actions pipeline built around **strict branch promotion**, **security scanning**, **immutable checksum-verified release artifacts**, and **isolated environments**.
 
 ## Promotion Flow
 
 ```text
 feat/* | fix/* | chore/* ──PR──▶ dev ──PR──▶ qa ──PR──▶ main (prod)
                                   │           │             │
-                              :dev image  :qa image   :prod, :latest
-                              (auto-tag)  (auto-tag)  + vYYYY.MM.DD-#
-                                                       GitHub Release
+                              artifact    artifact    GitHub Release
+                              verified    verified    vYYYY.MM.DD-#
+                              (SHA-256)   (SHA-256)   + tarball/sums
 ```
 
 - **Enforced by CI (`Branch Promotion Policy`):**
@@ -22,19 +22,18 @@ feat/* | fix/* | chore/* ──PR──▶ dev ──PR──▶ qa ──PR─�
 
 | Workflow | File | Triggers | Purpose |
 | --- | --- | --- | --- |
-| **CI** | [.github/workflows/ci.yml](../.github/workflows/ci.yml) | PR & push to `dev`, `qa`, `main` | Branch policy, `ruff`, `compileall`, `node --check`, HTML/CSS checks, `pytest --cov=backend`, live `uvicorn /health` smoke test, PR Docker build validation |
-| **Security** | [.github/workflows/security.yml](../.github/workflows/security.yml) | PR, push, weekly Mon 04:00 UTC | Full-history secret scan (`gitleaks`) + Python CVE scan (`pip-audit -r requirements.lock`) |
-| **Release & Promote** | [.github/workflows/release.yml](../.github/workflows/release.yml) | Push to `dev`, `qa`, `main`, manual dispatch | Builds immutable `ghcr.io/<owner>/friday:sha-<short>`, runs container `/health` smoke test, scans with Trivy, pushes to GHCR, promotes tag to `:dev` / `:qa` / `:prod` + `:latest`, and creates a GitHub Release on `main` |
+| **CI** | [.github/workflows/ci.yml](../.github/workflows/ci.yml) | PR & push to `dev`, `qa`, `main` | Branch policy, `ruff`, `compileall`, `node --check`, HTML/CSS checks, `python -m pytest --cov=backend`, live `uvicorn /health` smoke test |
+| **Security** | [.github/workflows/security.yml](../.github/workflows/security.yml) | PR, push, weekly Mon 04:00 UTC | Full-history secret scan (`gitleaks`) + Python CVE scan (`pip-audit -r requirements.lock --strict`) |
+| **Release & Promote** | [.github/workflows/release.yml](../.github/workflows/release.yml) | Push to `dev`, `qa`, `main`, manual dispatch | Builds immutable `friday-<sha>.tar.gz` + `SHA256SUMS.txt` + `release.json`, smoke-tests the **unpacked archive** via `/health`, verifies SHA-256 on `dev`/`qa`/`prod`, and publishes a versioned GitHub Release on `main` |
 
-## Governance & Reproducibility
+## Governance & Environment Isolation
 
-- **`Dockerfile` / `.dockerignore`**: Non-root `python:3.12-slim` image with pinned `requirements.lock` and built-in `/health` `HEALTHCHECK`.
-- **`docker-compose.yml`**: Isolated local environments with separate ports & SQLite DB volumes:
-  - `docker compose --profile dev up --build` → `http://localhost:8001` (`friday-dev.db`)
-  - `docker compose --profile qa up --build` → `http://localhost:8002` (`friday-qa.db`)
-  - `docker compose --profile prod up --build` → `http://localhost:8000` (`friday-prod.db`)
+- **`FRIDAY_ENV` & `FRIDAY_DB_PATH`**: Run completely isolated local environments without Docker:
+  - `FRIDAY_ENV=dev FRIDAY_DB_PATH=data/friday-dev.db python3 -m uvicorn backend.main:app --port 8001`
+  - `FRIDAY_ENV=qa FRIDAY_DB_PATH=data/friday-qa.db python3 -m uvicorn backend.main:app --port 8002`
+  - `FRIDAY_ENV=prod FRIDAY_DB_PATH=data/friday-prod.db python3 -m uvicorn backend.main:app --port 8000`
+- **Pinned dependencies**: `requirements.lock` pins verified, CVE-free direct versions (updated weekly by Dependabot PRs targeting **`dev`**).
 - **`.github/CODEOWNERS`**: Repository & pipeline ownership.
-- **`.github/dependabot.yml`**: Weekly updates for `pip`, `docker`, and `github-actions`, always targeting **`dev`**.
 - **Safe concurrency**: Only cancels duplicate PR / `dev` runs — never cancels an in-flight `qa` or `prod` release.
 
 ## Day-to-Day Commands

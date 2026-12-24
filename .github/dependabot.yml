@@ -10,16 +10,6 @@ updates:
       - "dependencies"
       - "python"
 
-  - package-ecosystem: "docker"
-    directory: "/"
-    target-branch: "dev"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    labels:
-      - "dependencies"
-      - "docker"
-
   - package-ecosystem: "github-actions"
     directory: "/"
     target-branch: "dev"
