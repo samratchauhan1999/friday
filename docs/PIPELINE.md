@@ -1,19 +1,19 @@
 # Friday CI/CD Pipeline (`dev` → `qa` → `prod`)
 
-This repository uses a three-environment GitHub promotion flow with automated CI checks and a manual approval gate for production.
+This repository uses a three-environment GitHub promotion flow with automated CI checks and a manual approval gate on **all three environments** (`dev`, `qa`, and `prod`) for now. You can relax `dev` and `qa` to auto-promote later.
 
 ## Branch Flow
 
 ```text
 feature/*  ──PR──▶  dev  ──PR──▶  qa  ──PR──▶  main (prod)
                     │             │             │
-                  auto           auto       manual approval
-                 CI + dev      CI + qa     CI + prod gate
+             manual approval manual approval manual approval
+               CI + dev       CI + qa       CI + prod gate
 ```
 
 - **`dev`**: Active integration branch for day-to-day changes.
 - **`qa`**: Verification branch promoted from `dev` before production.
-- **`main` (`prod`)**: Stable production branch. Protected by manual approval via the GitHub `prod` Environment.
+- **`main` (`prod`)**: Stable production branch.
 
 ## What Runs Automatically
 
@@ -26,8 +26,8 @@ Every PR and push to `dev`, `qa`, or `main` triggers [pipeline.yml](../.github/w
    - Checks HTML tag balance and CSS brace balance
    - Runs offline smoke tests in [test_smoke.py](../tests/test_smoke.py) (charges, indicators, market configs, isolated temp SQLite CRUD, routes, hardcoded-path guard)
    - Uploads a `release.json` metadata artifact
-2. **`promote-dev`** (auto on push to `dev`) — GitHub Environment `dev`
-3. **`promote-qa`** (auto on push to `qa`) — GitHub Environment `qa`
+2. **`promote-dev`** (approval-gated on push to `dev`) — GitHub Environment `dev`
+3. **`promote-qa`** (approval-gated on push to `qa`) — GitHub Environment `qa`
 4. **`promote-prod`** (approval-gated on push to `main`) — GitHub Environment `prod`
 
 ## One-Time GitHub Setup
@@ -35,8 +35,8 @@ Every PR and push to `dev`, `qa`, or `main` triggers [pipeline.yml](../.github/w
 1. **Enable the `workflow` scope on your GitHub token** (required once to push `.github/workflows/pipeline.yml`):
    - Open https://github.com/settings/tokens → edit your token → check **`workflow`** → **Update token**.
 2. **Create GitHub Environments** (`Settings → Environments`):
-   - `dev` — no protection rules (auto-runs).
-   - `qa` — no protection rules (auto-runs).
+   - `dev` — enable **Required reviewers** and add yourself (`samratchauhan1999`). (Remove later if you want auto-promotion.)
+   - `qa` — enable **Required reviewers** and add yourself (`samratchauhan1999`). (Remove later if you want auto-promotion.)
    - `prod` — enable **Required reviewers** and add yourself (`samratchauhan1999`). Optionally restrict deployment branches to `main`.
 3. **Protect `main` and `qa`** (optional on GitHub Free private repos, available on public/Pro):
    - Require PRs and require the **`Build & Smoke Tests`** status check to pass before merging.
