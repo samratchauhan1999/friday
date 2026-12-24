@@ -137,7 +137,7 @@ jobs:
       name: dev
     steps:
       - name: Download & verify release artifact checksum
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: friday-${{ needs.build-artifact.outputs.short_sha }}
           path: dist
@@ -161,7 +161,7 @@ jobs:
       name: qa
     steps:
       - name: Download & verify release artifact checksum
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: friday-${{ needs.build-artifact.outputs.short_sha }}
           path: dist
@@ -186,7 +186,7 @@ jobs:
       name: prod
     steps:
       - name: Download & verify release artifact checksum
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: friday-${{ needs.build-artifact.outputs.short_sha }}
           path: dist
